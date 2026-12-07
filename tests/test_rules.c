@@ -16,6 +16,7 @@ static void blank(Game *g, int mode, int bots, bool cheat, uint32_t seed) {
     g->deckN = 0; g->tableN = 0; g->over = GO_NONE;
     g->attacker = 0; g->defender = 1; g->active = 0; g->phase = PH_ATTACK;
     g->trump = SUIT_HEARTS; g->trumpCard = C(R6, SUIT_HEARTS);
+    g->firstBout = false; g->throwRoll = 0;
 }
 static void give(Game *g, int p, DCard c) { g->hands[p][g->handN[p]++] = c; }
 static int cards_total(const Game *g) {
@@ -134,6 +135,148 @@ static void t_throw_in_modes(void) {
         bool ok = g_throw_in(&g, 0, 0);
         CHECK(ok == (mode == GM_PODKIDNOY), "mode %d: throw-in %s", mode, ok ? "allowed" : "refused");
     }
+}
+
+
+/* ------------------------------------------- first move and bot throw-ins */
+
+static void t_first_move(void) {
+    printf("first move: lowest trump leads\n");
+    int byTrump = 0, random = 0, seats[4] = {0};
+    for (uint32_t seed = 1; seed <= 2000; seed++) {
+        for (int bots = 1; bots <= 3; bots++) {
+            Game g; g_init(&g, GM_CLASSIC, bots, false, seed * 7u + (uint32_t)bots);
+            int low = 99, who = -1;
+            for (int p = 0; p < g.nPlayers; p++)
+                for (int i = 0; i < g.handN[p]; i++)
+                    if (g.hands[p][i].suit == g.trump && g.hands[p][i].rank < low) { low = g.hands[p][i].rank; who = p; }
+            if (who >= 0) { byTrump++; CHECK(g.attacker == who, "seed %u: attacker %d, lowest trump at %d", seed, g.attacker, who); }
+            else random++;
+            CHECK(g.defender == (g.attacker + 1) % g.nPlayers, "defender is the next seat");
+            CHECK(g.active == g.attacker && g.phase == PH_ATTACK && g.firstBout, "start state");
+            CHECK(g_state_ok(&g), "start state consistent");
+            if (bots == 3) seats[g.attacker]++;
+        }
+    }
+    CHECK(byTrump > 0 && random > 0, "both start paths were exercised (%d / %d)", byTrump, random);
+    for (int p = 0; p < 4; p++) CHECK(seats[p] > 100, "seat %d leads sometimes (%d)", p, seats[p]);
+}
+
+static void t_first_bout_cap(void) {
+    printf("first bout is capped at 5 cards\n");
+    for (int mode = 0; mode < 3; mode++) {
+        Game g; blank(&g, mode, 2, false, 21);
+        g.firstBout = true;
+        for (int r = 0; r < 6; r++) give(&g, 0, C(r, r % 2 ? SUIT_CLUBS : SUIT_SPADES));
+        for (int r = 0; r < 9; r++) { give(&g, 1, C(r, SUIT_DIAMONDS)); give(&g, 2, C(r, SUIT_HEARTS)); }
+        g.handN[1] = 6; g.handN[2] = 6;
+        // six cards of one rank are impossible (4 suits), so pass attacker cards of equal rank through beaten pairs
+        g.tableN = 5;
+        for (int i = 0; i < 5; i++) { g.table[i].attack = C(R6, SUIT_SPADES); g.table[i].hasDefend = true; g.table[i].defend = C(RA, SUIT_DIAMONDS); }
+        g.phase = PH_ATTACK; g.active = 0;
+        CHECK(g_table_cap(&g) == 5, "cap in the first bout");
+        CHECK(!g_defender_can_take_more(&g), "mode %d: 6th card refused in the first bout", mode);
+        CHECK(!g_attack(&g, 0, 0), "mode %d: attack refused at 5 cards", mode);
+        g.firstBout = false;
+        CHECK(g_table_cap(&g) == 6 && g_defender_can_take_more(&g), "mode %d: 6 allowed afterwards", mode);
+    }
+    // the flag clears when the first bout ends, either way
+    Game g; blank(&g, GM_CLASSIC, 1, false, 22); g.firstBout = true;
+    give(&g, 0, C(R6, SUIT_CLUBS)); give(&g, 0, C(R9, SUIT_CLUBS)); give(&g, 1, C(R7, SUIT_CLUBS)); give(&g, 1, C(RK, SUIT_CLUBS));
+    g_attack(&g, 0, 0); g_defend(&g, 1, 0);
+    CHECK(g.firstBout, "still the first bout while cards are on the table");
+    g_pass(&g, 0);
+    CHECK(!g.firstBout, "pass ends the first bout");
+    blank(&g, GM_CLASSIC, 1, false, 23); g.firstBout = true;
+    give(&g, 0, C(R6, SUIT_CLUBS)); give(&g, 0, C(R9, SUIT_CLUBS)); give(&g, 1, C(R7, SUIT_SPADES)); give(&g, 1, C(R8, SUIT_SPADES));
+    g_attack(&g, 0, 0); g_take(&g, 1);
+    CHECK(!g.firstBout, "take ends the first bout");
+}
+
+static void t_defense_throw_ins(void) {
+    printf("bots throw cards in while the defender is answering\n");
+    // scene: human 0 attacks with 6C, bot 1 defends, bot 2 holds 6S and 9S, bot 3 holds 6D. Trump hearts.
+    for (int level = 0; level < 3; level++) {
+        int thrown = 0, runs = 200;
+        for (int s = 0; s < runs; s++) {
+            Game g; blank(&g, GM_PODKIDNOY, 3, false, 100u + (uint32_t)s);
+            g_set_difficulty(&g, level);
+            give(&g, 0, C(R6, SUIT_CLUBS)); give(&g, 0, C(RA, SUIT_CLUBS));
+            give(&g, 1, C(R7, SUIT_CLUBS)); give(&g, 1, C(R8, SUIT_CLUBS)); give(&g, 1, C(R9, SUIT_CLUBS));
+            give(&g, 2, C(R6, SUIT_SPADES)); give(&g, 2, C(R9, SUIT_SPADES));
+            give(&g, 3, C(R6, SUIT_DIAMONDS));
+            g_attack(&g, 0, 0);
+            int before = g.tableN;
+            g_bot_step(&g);
+            if (g.tableN == before + 1) {
+                thrown++;
+                CHECK(level != DIFF_EASY, "easy bots never throw in");
+                CHECK(g.phase == PH_DEFEND && g.active == 1, "the defender is still to answer");
+                CHECK(g.table[1].attack.rank == R6, "thrown card matches a rank on the table");
+                CHECK(g.table[1].by != 1 && g.table[1].by != 0, "thrown by a bystander bot");
+                CHECK(g.stat_throws_def == 1, "counted");
+            } else if (level != DIFF_EASY && level == DIFF_HARD) CHECK(0, "hard must throw");
+            CHECK(g_state_ok(&g) && dupes(&g) == 0, "state stays consistent");
+        }
+        if (level == DIFF_EASY) CHECK(thrown == 0, "easy: no throw-ins (%d)", thrown);
+        if (level == DIFF_MEDIUM) CHECK(thrown > runs / 4 && thrown < runs * 3 / 4, "medium throws about half the time (%d/%d)", thrown, runs);
+        if (level == DIFF_HARD) CHECK(thrown == runs, "hard always throws (%d/%d)", thrown, runs);
+    }
+    // never in other modes, never over the cap, never a trump while the deck lasts, never the human's cards
+    for (int mode = 0; mode < 3; mode += 2) {
+        Game g; blank(&g, mode, 3, false, 31); g_set_difficulty(&g, DIFF_HARD);
+        give(&g, 0, C(R6, SUIT_CLUBS)); give(&g, 1, C(R7, SUIT_CLUBS)); give(&g, 1, C(R8, SUIT_CLUBS)); give(&g, 2, C(R6, SUIT_SPADES));
+        g_attack(&g, 0, 0);
+        CHECK(!g_bot_throw_during_defense(&g), "mode %d: no throw-ins outside podkidnoy", mode);
+    }
+    {
+        Game g; blank(&g, GM_PODKIDNOY, 3, false, 32); g_set_difficulty(&g, DIFF_HARD);
+        give(&g, 0, C(R6, SUIT_CLUBS)); give(&g, 1, C(R7, SUIT_CLUBS)); give(&g, 1, C(R8, SUIT_CLUBS)); give(&g, 2, C(R6, SUIT_HEARTS)); give(&g, 3, C(R9, SUIT_CLUBS));
+        g.deckN = 1; g.deck[0] = C(RA, SUIT_SPADES);
+        g_attack(&g, 0, 0);
+        CHECK(!g_bot_throw_during_defense(&g), "a trump is kept while the deck lasts");
+        g.deckN = 0;
+        CHECK(g_bot_throw_during_defense(&g), "trump is fine once the deck is empty");
+    }
+    {
+        Game g; blank(&g, GM_PODKIDNOY, 3, false, 33); g_set_difficulty(&g, DIFF_HARD);
+        give(&g, 0, C(R6, SUIT_CLUBS)); give(&g, 0, C(R6, SUIT_SPADES));          // human keeps a throwable card
+        give(&g, 1, C(R7, SUIT_CLUBS)); give(&g, 2, C(R9, SUIT_SPADES)); give(&g, 3, C(RK, SUIT_SPADES));
+        g_attack(&g, 0, 0);
+        CHECK(!g_bot_throw_during_defense(&g) && g.tableN == 1, "bots without a matching rank do not throw; human cards are never used");
+        CHECK(!g_bot_may_throw(&g), "may_throw agrees");
+    }
+    {   // cap: defender with one card faces one open attack already
+        Game g; blank(&g, GM_PODKIDNOY, 3, false, 34); g_set_difficulty(&g, DIFF_HARD);
+        give(&g, 0, C(R6, SUIT_CLUBS)); give(&g, 1, C(R7, SUIT_CLUBS)); give(&g, 2, C(R6, SUIT_SPADES));
+        g_attack(&g, 0, 0);
+        CHECK(!g_bot_throw_during_defense(&g), "no throw-in beyond the defender's hand size");
+    }
+    {   // the human defends: bots still throw, the turn stays with the human
+        Game g; blank(&g, GM_PODKIDNOY, 3, false, 35); g_set_difficulty(&g, DIFF_HARD);
+        give(&g, 1, C(R6, SUIT_CLUBS)); give(&g, 1, C(R9, SUIT_DIAMONDS));
+        give(&g, 0, C(R7, SUIT_CLUBS)); give(&g, 0, C(R8, SUIT_CLUBS)); give(&g, 0, C(RK, SUIT_CLUBS));
+        give(&g, 2, C(R6, SUIT_SPADES)); give(&g, 3, C(R9, SUIT_SPADES));
+        g.attacker = 1; g.defender = 0; g.active = 1;
+        g_attack(&g, 1, 0);
+        CHECK(g_bot_may_throw(&g), "bots may throw while the human defends");
+        g_bot_step(&g);
+        CHECK(g.tableN == 2 && g.active == 0 && g.phase == PH_DEFEND, "thrown, human still to answer");
+    }
+    // whole games: throw-ins happen, nothing breaks
+    int throws = 0;
+    for (uint32_t s = 1; s <= 300; s++) {
+        Game g; g_init(&g, GM_PODKIDNOY, 1 + (int)(s % 3), false, s * 13u); g.autoHuman = true; g_set_difficulty(&g, (int)(s % 3));
+        for (int i = 0; i < 4000 && g.over == GO_NONE; i++) {
+            g_bot_step(&g);
+            CHECK(g.tableN <= (g.firstBout ? 5 : 6), "table cap respected (%d)", g.tableN);
+            CHECK(g_state_ok(&g), "consistent during play");
+        }
+        int gone = 0; for (int k = 0; k < 36; k++) gone += g.discarded[k];
+        CHECK(g.over != GO_NONE && g.stat_repairs == 0 && cards_total(&g) + gone == 36 && dupes(&g) == 0, "game %u finished cleanly", s);
+        throws += g.stat_throws_def;
+    }
+    CHECK(throws > 100, "throw-ins occurred in full games (%d)", throws);
 }
 
 /* ------------------------------------------------------------ cheating */
@@ -358,6 +501,9 @@ int main(void) {
     t_defend_always_strict();
     t_transfer_rules();
     t_throw_in_modes();
+    t_first_move();
+    t_first_bout_cap();
+    t_defense_throw_ins();
     t_cheating_model();
     t_repair_net();
     t_simulations();

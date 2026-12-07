@@ -413,8 +413,8 @@ static void ui_pad(UI *u, int keys, uint32_t seed) {
         if (was) {
             if ((keys & PAD_LEFT) && u->focus > 0) u->focus--;
             if ((keys & PAD_RIGHT) && u->focus < 2) u->focus++;
-            if (keys & PAD_A) ui_activate(u, ID_MODE0 + u->focus, seed);
         }
+        if (keys & PAD_A) ui_activate(u, ID_MODE0 + u->focus, seed);
     } else if (u->scr == UI_BOTS) {
         int mn = ui_min_bots(u), k = 4 - mn;
         if (keys & PAD_B) ui_activate(u, ID_BACK, seed);
@@ -423,8 +423,8 @@ static void ui_pad(UI *u, int keys, uint32_t seed) {
             if ((keys & PAD_RIGHT) && u->focus < k - 1) u->focus++;
             if (keys & PAD_DOWN) { if (u->focus < k) u->focus = k; else if (u->focus == k) u->focus = k + 1; }
             if (keys & PAD_UP)   { if (u->focus == k + 1) u->focus = k; else if (u->focus == k) u->focus = k - 1; }
-            if (keys & PAD_A) ui_activate(u, ui_focus_id(u), seed);
         }
+        if (!(keys & PAD_B) && (keys & PAD_A)) ui_activate(u, ui_focus_id(u), seed);
     } else {
         Game *g = &u->g;
         if (g->over != GO_NONE) {
@@ -435,8 +435,8 @@ static void ui_pad(UI *u, int keys, uint32_t seed) {
             if (was && n > 0) {
                 if ((keys & PAD_LEFT) && u->kbSel > 0) u->kbSel--;
                 if ((keys & PAD_RIGHT) && u->kbSel < n - 1) u->kbSel++;
-                if (keys & PAD_A) ui_activate(u, u->kbSel < n ? u->kbSel : n - 1, seed);
             }
+            if ((keys & PAD_A) && n > 0) ui_activate(u, u->kbSel < n ? u->kbSel : n - 1, seed);
             if (keys & PAD_B) ui_activate(u, ID_TAKE, seed);
             if (keys & PAD_Y) ui_activate(u, ID_PASS, seed);
             if ((keys & PAD_X) && ui_throw_window(u)) ui_activate(u, ID_SKIP, seed);

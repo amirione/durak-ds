@@ -27,6 +27,33 @@ static void tap_card(UI *u, int i, long *f) {
 }
 static void tap_btn(UI *u, int id, long *f) { int x, y, w, h; btn_rect(u, id, &x, &y, &w, &h); tap(u, x + w / 2, y + h / 2, f); }
 
+
+/* --------------------------------------------------------- button input */
+static int g_usePad = 0;
+static void pad(UI *u, int key, long *f) { ui_pad(u, key, SEED); frame(u, 0, 0, 0, f); }
+static void act_card(UI *u, int i, long *f) {
+    if (!g_usePad) { tap_card(u, i, f); return; }
+    if (!u->padActive) pad(u, PAD_LEFT, f);                  // the first press only shows the selection
+    int guard = 0;
+    while (u->kbSel != i && guard++ < 100) pad(u, u->kbSel > i ? PAD_LEFT : PAD_RIGHT, f);
+    CHECK(u->hover == i, "the selected card %d is the lifted one (hover %d)", i, u->hover);
+    pad(u, PAD_A, f);
+}
+static void act_btn(UI *u, int id, long *f) {
+    if (!g_usePad) { tap_btn(u, id, f); return; }
+    pad(u, id == ID_PASS ? PAD_Y : id == ID_TAKE ? PAD_B : id == ID_SKIP ? PAD_X : PAD_A, f);
+}
+static void nav_pad(UI *u, int mode, bool cheat, int bots, long *f) {
+    pad(u, PAD_RIGHT, f);                                    // shows the focus on the first column
+    for (int i = 0; i < mode; i++) pad(u, PAD_RIGHT, f);
+    pad(u, PAD_A, f);                                        // pick the mode
+    int mn = ui_min_bots(u), idx = bots - mn;
+    if (cheat) { pad(u, PAD_DOWN, f); pad(u, PAD_A, f); pad(u, PAD_UP, f); }
+    while (u->focus > idx) pad(u, PAD_LEFT, f);
+    while (u->focus < idx) pad(u, PAD_RIGHT, f);
+    pad(u, PAD_A, f);
+}
+
 static int count_color(const uint16_t *fb, int x0, int y0, int w, int h, uint16_t c) {
     int n = 0;
     for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) if (fb[y * SCR_W + x] == c) n++;
@@ -75,15 +102,14 @@ static void t_redraw_rules(void) {
 }
 
 // A sensible player. When cheating is on it also tries illegal extra cards now and then.
-static void play_game(int mode, int bots, bool cheat, uint32_t seed, long *frames, int *outcome, int *cheated) {
-    UI u; ui_init(&u); long f = 0; SEED = seed; u.cheat = cheat;
-    tap(&u, mode * 85 + 40, 100, &f);
-    { int mn = ui_min_bots(&u), k = 4 - mn; tap(&u, (bots - mn) * 256 / k + 20, 80, &f); if (cheat) {} }
-    // the cheat toggle lives on the bot-count screen; set it before choosing (re-run navigation properly)
-    ui_init(&u); u.cheat = false; f = 0;
-    tap(&u, mode * 85 + 40, 100, &f);
-    if (cheat) tap(&u, 128, 160, &f);
-    { int mn = ui_min_bots(&u), k = 4 - mn; tap(&u, (bots - mn) * 256 / k + 20, 80, &f); }
+static void play_game(int mode, int bots, bool cheat, uint32_t seed, bool usePad, long *frames, int *outcome, int *cheated) {
+    UI u; ui_init(&u); long f = 0; SEED = seed; g_usePad = usePad;
+    if (usePad) nav_pad(&u, mode, cheat, bots, &f);
+    else {
+        tap(&u, mode * 85 + 40, 100, &f);
+        if (cheat) tap(&u, 128, 160, &f);                    // the cheat toggle lives on the bot-count screen
+        int mn = ui_min_bots(&u), k = 4 - mn; tap(&u, (bots - mn) * 256 / k + 20, 80, &f);
+    }
     if (u.scr != UI_GAME || u.bots != bots || u.cheat != cheat) { printf("  navigation failed (scr %d bots %d cheat %d)\n", u.scr, u.bots, u.cheat); *outcome = -9; return; }
     uint32_t r = seed * 2654435761u + 1; int tries = 0;
     while (u.g.over == GO_NONE && f < 400000) {
@@ -93,20 +119,20 @@ static void play_game(int mode, int bots, bool cheat, uint32_t seed, long *frame
         if (g->active == 0 && g->attacker == 0 && g->phase == PH_ATTACK) {
             int legal = -1, illegal = -1;
             for (int i = 0; i < g->handN[0]; i++) { if (g_can_attack_card(g, g->hands[0][i])) { if (legal < 0) legal = i; } else if (illegal < 0 && g->tableN > 0) illegal = i; }
-            if (tempt && illegal >= 0 && g_defender_can_take_more(g) && !g->cheatBan) { tap_card(&u, illegal, &f); tries++; acted = true; }
-            else if (legal >= 0) { tap_card(&u, legal, &f); acted = true; }
-            else if (g_can_pass(g, 0)) { tap_btn(&u, ID_PASS, &f); acted = true; }
+            if (tempt && illegal >= 0 && g_defender_can_take_more(g) && !g->cheatBan) { act_card(&u, illegal, &f); tries++; acted = true; }
+            else if (legal >= 0) { act_card(&u, legal, &f); acted = true; }
+            else if (g_can_pass(g, 0)) { act_btn(&u, ID_PASS, &f); acted = true; }
         } else if (g->active == 0 && g->defender == 0 && g->phase == PH_DEFEND) {
             int o = g_open_pair(g);
-            for (int i = 0; i < g->handN[0] && !acted; i++) if (g_can_transfer_card(g, 0, g->hands[0][i])) { tap_card(&u, i, &f); acted = true; }
-            for (int i = 0; i < g->handN[0] && !acted; i++) if (o >= 0 && g_beats(g->table[o].attack, g->hands[0][i], g->trump)) { tap_card(&u, i, &f); acted = true; }
-            if (!acted && g_can_take(g, 0)) { tap_btn(&u, ID_TAKE, &f); acted = true; }
+            for (int i = 0; i < g->handN[0] && !acted; i++) if (g_can_transfer_card(g, 0, g->hands[0][i])) { act_card(&u, i, &f); acted = true; }
+            for (int i = 0; i < g->handN[0] && !acted; i++) if (o >= 0 && g_beats(g->table[o].attack, g->hands[0][i], g->trump)) { act_card(&u, i, &f); acted = true; }
+            if (!acted && g_can_take(g, 0)) { act_btn(&u, ID_TAKE, &f); acted = true; }
         } else if (ui_throw_window(&u)) {
             int legal = -1, illegal = -1;
             for (int i = 0; i < g->handN[0]; i++) if (g_can_throw_card(g, 0, g->hands[0][i])) { if (g_rank_ok(g, g->hands[0][i])) { if (legal < 0) legal = i; } else if (illegal < 0) illegal = i; }
-            if (tempt && illegal >= 0) { tap_card(&u, illegal, &f); tries++; acted = true; }
-            else if (legal >= 0) { tap_card(&u, legal, &f); acted = true; }
-            else { tap_btn(&u, ID_SKIP, &f); acted = true; }
+            if (tempt && illegal >= 0) { act_card(&u, illegal, &f); tries++; acted = true; }
+            else if (legal >= 0) { act_card(&u, legal, &f); acted = true; }
+            else { act_btn(&u, ID_SKIP, &f); acted = true; }
         }
         if (!acted) frame(&u, 0, 0, 0, &f);
     }
@@ -115,7 +141,7 @@ static void play_game(int mode, int bots, bool cheat, uint32_t seed, long *frame
     *outcome = u.g.over == GO_NONE ? -1 : (u.g.over == GO_DRAW ? 100 : u.g.over);   // -1 = never finished, 100 = draw
     // game over screen: both buttons present and working
     if (u.g.over != GO_NONE) {
-        tap_btn(&u, ID_AGAIN, &f);
+        act_btn(&u, ID_AGAIN, &f);
         if (!(u.scr == UI_GAME && u.g.over == GO_NONE && u.g.handN[0] == 6)) { printf("  AGAIN did not start a new game\n"); *outcome = -9; }
     }
 }
@@ -128,7 +154,7 @@ static void t_full_games(void) {
         int done = 0, stuck = 0, attempts = 0; long maxf = 0;
         for (int g = 0; g < 80; g++) {
             long fr = 0; int out = 0, ch = 0;
-            play_game(mode, bots, cheat, (uint32_t)(g + 1) * 2246822519u + mode * 97u + bots * 13u + cheat, &fr, &out, &ch);
+            play_game(mode, bots, cheat, (uint32_t)(g + 1) * 2246822519u + mode * 97u + bots * 13u + cheat, false, &fr, &out, &ch);
             if (out == -9) { CHECK(0, "game setup failed"); continue; }
             if (out == -1) stuck++; else done++;
             attempts += ch; if (fr > maxf) maxf = fr;
@@ -139,6 +165,83 @@ static void t_full_games(void) {
     }
     CHECK(maxStatusW <= 244, "status line must fit the screen: widest %d px", maxStatusW);
     printf("  widest status line: %d px of 244: %s\n", maxStatusW, widestMsg);
+}
+
+
+static void t_pad_menus(void) {
+    printf("buttons: menus, back, cheat toggle, first press only shows the focus\n");
+    UI u; ui_init(&u); long f = 0; SEED = 5; g_usePad = 1;
+    ui_render(&u, TOP, BOT);
+    ui_pad(&u, PAD_RIGHT, SEED);
+    CHECK(u.padActive && u.scr == UI_MODE && u.focus == 0 && u.hover == ID_MODE0, "first press shows column 0 and does not move (focus %d)", u.focus);
+    ui_pad(&u, PAD_A, SEED);                                 // second press, A: confirm column 0
+    CHECK(u.scr == UI_BOTS && u.mode == GM_CLASSIC, "A picks the focused mode");
+    CHECK(u.hover == ID_BOTS1, "bot screen starts at the first option (hover %d)", u.hover);
+    ui_pad(&u, PAD_RIGHT, SEED); CHECK(u.hover == ID_BOTS1 + 1, "right moves to 2 bots");
+    ui_pad(&u, PAD_RIGHT, SEED); ui_pad(&u, PAD_RIGHT, SEED); CHECK(u.hover == ID_BOTS1 + 2, "stops at 3 bots");
+    ui_pad(&u, PAD_DOWN, SEED);  CHECK(u.hover == ID_CHEAT, "down reaches the cheating switch");
+    ui_pad(&u, PAD_A, SEED);     CHECK(u.cheat, "A toggles cheating on");
+    ui_pad(&u, PAD_DOWN, SEED);  CHECK(u.hover == ID_BACK, "down reaches back");
+    ui_pad(&u, PAD_UP, SEED); ui_pad(&u, PAD_UP, SEED); CHECK(u.hover == ID_BOTS1 + 2, "up returns to the options");
+    ui_pad(&u, PAD_B, SEED);     CHECK(u.scr == UI_MODE, "B goes back");
+    // perevodnoy: only 2 and 3 bots are offered
+    ui_pad(&u, PAD_RIGHT, SEED); ui_pad(&u, PAD_RIGHT, SEED); ui_pad(&u, PAD_A, SEED);
+    CHECK(u.scr == UI_BOTS && u.mode == GM_PEREVODNOY && u.hover == ID_BOTS1 + 1, "perevodnoy starts at 2 bots (hover %d)", u.hover);
+    ui_pad(&u, PAD_A, SEED);
+    CHECK(u.scr == UI_GAME && u.bots == 2, "A starts the game");
+    // game over: A restarts, B opens the menu
+    u.g.over = 0;
+    ui_pad(&u, PAD_A, SEED); CHECK(u.scr == UI_GAME && u.g.over == GO_NONE, "A at game over starts again");
+    u.g.over = GO_DRAW;
+    ui_pad(&u, PAD_B, SEED); CHECK(u.scr == UI_MODE, "B at game over opens the menu");
+    (void)f;
+}
+
+static void t_pad_and_stylus(void) {
+    printf("buttons and stylus share the screen: the last one used wins\n");
+    UI u; ui_init(&u); long f = 0; SEED = 9; g_usePad = 1;
+    u.mode = GM_CLASSIC; u.bots = 2; ui_start_game(&u, 123);
+    frame(&u, 0, 0, 0, &f);
+    ui_pad(&u, PAD_RIGHT, SEED);
+    CHECK(u.padActive && u.hover == u.kbSel, "selection shown on the card (hover %d, sel %d)", u.hover, u.kbSel);
+    ui_pad(&u, PAD_LEFT, SEED); ui_pad(&u, PAD_LEFT, SEED); ui_pad(&u, PAD_LEFT, SEED); ui_pad(&u, PAD_LEFT, SEED);
+    CHECK(u.kbSel == 0 && u.hover == 0, "left stops at the first card");
+    for (int i = 0; i < 20; i++) ui_pad(&u, PAD_RIGHT, SEED);
+    CHECK(u.kbSel == u.g.handN[0] - 1, "right stops at the last card (%d of %d)", u.kbSel, u.g.handN[0]);
+    // touching with the stylus switches to stylus mode
+    int x, st; hand_geometry(u.g.handN[0], 1, &x, &st);
+    ui_update(&u, 1, x + 5, HAND_Y + 30, false, SEED);
+    CHECK(!u.padActive && u.hover == 1, "stylus press takes over (hover %d)", u.hover);
+    ui_update(&u, 3, x + 5, HAND_Y + 30, false, SEED);
+    CHECK(u.hover == ID_NONE || u.padActive, "after the stylus is lifted nothing stays lifted");
+    frame(&u, 0, 0, 0, &f);
+    CHECK(u.hover == ID_NONE, "stylus mode: no lifted card without a touch (hover %d)", u.hover);
+    ui_pad(&u, PAD_LEFT, SEED);
+    CHECK(u.padActive && u.hover == u.kbSel, "a button press brings the selection back");
+    // the selection stays valid when the hand shrinks
+    u.kbSel = 5; u.g.handN[0] = 3;
+    frame(&u, 0, 0, 0, &f);
+    CHECK(u.kbSel == 2 && u.hover == 2, "selection clamps to the hand (sel %d)", u.kbSel);
+    // buttons that do not depend on a selection act at once
+    u.g.over = GO_NONE;
+}
+
+
+static void t_pad_games(void) {
+    printf("full games played with the buttons only\n");
+    const char *mn[] = { "classic", "podkidnoy", "perevodnoy" };
+    for (int mode = 0; mode < 3; mode++) for (int bots = (mode == 2 ? 2 : 1); bots <= 3; bots++) for (int cheat = 0; cheat < 2; cheat++) {
+        int done = 0, stuck = 0, attempts = 0; long maxf = 0;
+        for (int g = 0; g < 25; g++) {
+            long fr = 0; int out = 0, ch = 0;
+            play_game(mode, bots, cheat, (uint32_t)(g + 1) * 2654435761u + mode * 31u + bots * 7u + cheat, true, &fr, &out, &ch);
+            if (out == -9) { CHECK(0, "pad game setup failed"); continue; }
+            if (out == -1) stuck++; else done++;
+            attempts += ch; if (fr > maxf) maxf = fr;
+        }
+        printf("  %-10s bots=%d cheating=%d: finished %2d/25, cheat attempts %3d, longest %ld frames\n", mn[mode], bots, cheat, done, attempts, maxf);
+        CHECK(stuck == 0, "%d pad games did not finish", stuck);
+    }
 }
 
 static void t_fuzz(void) {
@@ -168,6 +271,9 @@ int main(void) {
     t_menus_and_icons();
     t_redraw_rules();
     t_full_games();
+    t_pad_menus();
+    t_pad_and_stylus();
+    t_pad_games();
     t_fuzz();
     printf("\n%d checks, %d failed\n%s\n", g_checks, g_fail, g_fail ? "UI TESTS FAILED" : "UI TESTS OK");
     return g_fail != 0;

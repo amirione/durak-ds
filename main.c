@@ -3,6 +3,8 @@
 // Top screen = table, bottom screen = hand + menus (stylus).
 // Rules live in game.h, drawing and input handling in ui.h, fonts in font.h.
 //
+// Controls: stylus, or D-pad + A/B/X/Y (the last one used wins). START = menu.
+//
 // Profiler: press SELECT to show timings on the touch screen (off by default, nothing is drawn unless asked).
 //   UPD = game logic + input, REN = redraw, FRAME = everything in one loop pass, MAX = worst frame so far,
 //   LATE = frames that took longer than one video frame (16.7 ms) and so missed a VBlank.
@@ -38,6 +40,7 @@ int main(void) {
     uint16_t *bot = bgGetGfxPtr(bgBot);
 
     ui_init(&ui);
+    keysSetRepeat(20, 6);                   // holding the D-pad keeps moving the selection
 
     touchPosition tp;
     tp.px = 0; tp.py = 0;
@@ -72,6 +75,19 @@ int main(void) {
 
         // new games are shuffled from the moment of the tap, so every deal differs
         uint32_t seed = frames * 2654435761u ^ clock * 40503u;
+
+        // buttons work next to the stylus: D-pad selects, A plays/confirms, B take (back in menus), Y pass, X skip
+        int rep = keysDownRepeat(), pad = 0;
+        if (rep & KEY_LEFT)  pad |= PAD_LEFT;
+        if (rep & KEY_RIGHT) pad |= PAD_RIGHT;
+        if (rep & KEY_UP)    pad |= PAD_UP;
+        if (rep & KEY_DOWN)  pad |= PAD_DOWN;
+        if (down & KEY_A)    pad |= PAD_A;
+        if (down & KEY_B)    pad |= PAD_B;
+        if (down & KEY_X)    pad |= PAD_X;
+        if (down & KEY_Y)    pad |= PAD_Y;
+        ui_pad(&ui, pad, seed);
+
         ui_update(&ui, touch, tx, ty, (down & KEY_START) != 0, seed);
         uint32_t t1 = cpuGetTiming();
         ui_render(&ui, top, bot);

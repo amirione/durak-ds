@@ -3,17 +3,19 @@ ifeq ($(strip $(DEVKITARM)),)
 $(error "DEVKITARM is not set")
 endif
 
-# ds_rules reads LIBPATHS while it is included, so define it first
-LIBPATHS := -L$(DEVKITPRO)/libnds/lib
+# ds_rules reads these while it is included, so define them first
+LIBPATHS       := -L$(DEVKITPRO)/libnds/lib
+GAME_TITLE     := Durak DS
+GAME_SUBTITLE1 := Swiss minimalism card game
+GAME_SUBTITLE2 := amirione
+GAME_ICON      := $(CURDIR)/icon.bmp
 
 include $(DEVKITARM)/ds_rules
 
 # ds_rules uses tab recipes, so switch the prefix only after the include
 .RECIPEPREFIX := >
 
-TARGET         := durak
-GAME_TITLE     := Durak DS
-GAME_SUBTITLE1 := Swiss minimalism card game
+TARGET := durak
 
 ARCH     := -march=armv5te -mtune=arm946e-s
 INCLUDE  := -I$(LIBNDS)/include
